@@ -10,6 +10,7 @@
 
 //Websocket para conectar a outras WiFi
 #include <WiFiManager.h>
+#include <Preferences.h>
 
 //Conexões HTTP e timestamp
 #include <HTTPClient.h>
@@ -26,9 +27,9 @@ MFRC522 rfid(PINO_SS, PINO_RST);
 
 //lista provisória de testes para autorizados
 String listaAutorizados = "";
-//const int TOTAL = sizeof(autorizados) / sizeof(autorizados[0]);
 
 LiquidCrystal_I2C lcd(0x27, 16, 2);
+Preferences memoria;
 
 //login e senha da WiFi
 const char* SSID = "Velxio-GUEST";
@@ -36,10 +37,7 @@ const char* SENHA = "";
 const char* URL = "https://script.google.com/macros/s/AKfycbw0NckthXj2L0GAjWw4fUfywqj-qwOCLimufbTGwMQFs5kBiN3o26zfR4edRGkyLUvK/exec";
 const String TOKEN = "PosUFSM";
 
-//Estrutura para salvar a data e hora
-struct tm agora;
-
-/* --- funções automáticas da ESP32 --- */
+/* -------------- funções automáticas da ESP32 -------------- */
 
 void setup() {
   Serial.begin(115200);
@@ -63,6 +61,9 @@ void setup() {
 
   Serial.println("Aproxime o cartao...");
 
+  //Trabalha com a memória
+  carregarLista();
+
   //WiFi
   conectaWiFi();
 
@@ -77,11 +78,13 @@ void setup() {
 
 void loop() {
   // sem cartão novo, ou leitura falhou: volta ao começo
-  if(!rfid.PICC_IsNewCardPresent() || !rfid.PICC_ReadCardSerial()) return;
-
+  if(!rfid.PICC_IsNewCardPresent() || !rfid.PICC_ReadCardSerial()) {
+    return;
+  }
   String uid = lerUID();
   Serial.println("UID: " + uid);
-  criaFichaHora();
+  String horario = obterHorario();
+  Serial.println("Horário: " + horario);
   if(estaAutorizado(uid)){
     Serial.println("Acesso liberado.");
     informaSucessoAudio();
@@ -89,20 +92,32 @@ void loop() {
     digitalWrite(PINO_LED, HIGH);
     delay(3000);
     digitalWrite(PINO_LED, LOW);
-    registrarAcesso(uid, "liberado");
+    registrarAcesso(uid, "liberado", horario);
   }
   else{
     informaFracassoAudio();
     informaFracassoLCD();
     Serial.println("Acesso negado.");
     delay(2000);
-    registrarAcesso(uid, "negado");
+    registrarAcesso(uid, "negado", horario);
   }
   informaStandbyLCD();
   rfid.PICC_HaltA(); //encerra a comunicação com o cartão atual
 }
 
-/* --- Funções programadas --- */
+/* -------------- Funções programadas -------------- */
+
+void salvarLista(){
+  memoria.begin("trava", false); //memória nomeada "trava", "false" permite escrita
+  memoria.putString("lista", listaAutorizados); //etiqueta "lista" para o texto
+  memoria.end();
+}
+
+void carregarLista(){
+  memoria.begin("trava", false);
+  listaAutorizados = memoria.getString("lista", ""); // "" é reserva (caso nada esteja gravado)
+  memoria.end();
+}
 
 //Conecta a uma rede WiFi ou abre a opção de conectar
 void conectaWiFi(){
@@ -113,7 +128,7 @@ void conectaWiFi(){
   #if SIMULADOR
     WiFi.begin("Velxio-GUEST", "");
   #else
-    wm.resetSettings(); // Para teste, remover no final
+    //wm.resetSettings(); // Para teste, remover no final
     WiFi.begin();
   #endif
 
@@ -179,8 +194,12 @@ void atualizarLista(){
   if(codigo == 200){
     String resposta = http.getString();
     if(resposta != "negado" && !resposta.startsWith("<")){
-      listaAutorizados = resposta;
-      Serial.println("Lista de autorizações atualizada.");
+      if(resposta != listaAutorizados){
+        listaAutorizados = resposta;
+        salvarLista();
+         Serial.println("Lista de autorizações atualizada.");
+      }
+      Serial.println("Lista de autorizações permanece. Carregada.");
     }
   }
   else{
@@ -190,7 +209,7 @@ void atualizarLista(){
 }
 
 //Organiza tráfego de informações com a planilha e registra nova tentativa
-void registrarAcesso(String uid, String resultado){
+void registrarAcesso(String uid, String resultado, String horario){
   WiFiClientSecure cliente;
   cliente.setInsecure();
   HTTPClient http;
@@ -198,20 +217,23 @@ void registrarAcesso(String uid, String resultado){
   http.addHeader("Content-Type", "application/json");
   String json = "{\"token\":\"" + TOKEN +
     "\",\"uid\":\"" + uid +
-    "\",\"resultado\":\"" + resultado + "\"}";
+    "\",\"resultado\":\"" + resultado + 
+    "\",\"horario\":\"" + horario + "\"}";
   int codigo = http.POST(json);
   Serial.println("Resposta: " + String(codigo));
   http.end();
 }
 
 //Pega o timestamp atual
-void criaFichaHora(){
-  if(getLocalTime(&agora)){
-    Serial.println(&agora, "%d/%m/%Y %H:%M:%S");
+String obterHorario(){
+  struct tm t;
+  if(!getLocalTime(&t)){
+    return "";
   }
-  else{
-    Serial.println("Aguardando a hora...");
-  }
+  char texto[20];
+  strftime(texto, sizeof(texto), "%Y-%m-%d %H:%M:%S", &t);
+  return String(texto);
+  //TODO escrever no println também
 }
 
 //Faz a leitura do cartão/tag através do RFID
