@@ -4,10 +4,18 @@
 #include <Wire.h> // comunicação I2C
 #include <LiquidCrystal_I2C.h> //comandos do LCD
 
+//WiFi
 #include <WiFi.h> // conexão WiFi
 #include <WiFiClientSecure.h>
+
+//Websocket para conectar a outras WiFi
+#include <WiFiManager.h>
+
+//Conexões HTTP e timestamp
 #include <HTTPClient.h>
 #include <time.h> // biblioteca de data e hora
+
+#define SIMULADOR 1
 
 #define PINO_SS 5 //SDA do leitor
 #define PINO_RST 27
@@ -56,34 +64,7 @@ void setup() {
   Serial.println("Aproxime o cartao...");
 
   //WiFi
-  WiFi.begin(SSID, SENHA);
-  Serial.print("Conectando.");
-  int counter = 1;
-  while(WiFi.status() != WL_CONNECTED){
-    String texto_conexao = "Conectando";
-    delay(500);
-    lcd.setCursor(0, 1);
-    switch(counter){
-      case 3:
-        texto_conexao = texto_conexao + ".";
-      case 2:
-        texto_conexao = texto_conexao + ".";
-      case 1:
-        texto_conexao = texto_conexao + ".";
-    }
-    Serial.print(".");
-    lcd.print(texto_conexao);
-    lcd.print("  "); //Apaga os pontos que sobraram, se sobraram
-    counter++;
-    if(counter > 3){
-      counter = 1;
-    }
-  }
-  lcd.clear();
-  lcd.setCursor(0, 0);
-  lcd.print("WiFi Conectada");
-  lcd.setCursor(0, 1);
-  lcd.print("Sistema OK.");
+  conectaWiFi();
 
   delay(3000);
   atualizarLista();
@@ -123,6 +104,70 @@ void loop() {
 
 /* --- Funções programadas --- */
 
+//Conecta a uma rede WiFi ou abre a opção de conectar
+void conectaWiFi(){
+  WiFiManager wm;
+  WiFi.mode(WIFI_STA);
+
+  //Não é um if dentro da lógica, é um IF que decide caminho antes de rodar
+  #if SIMULADOR
+    WiFi.begin("Velxio-GUEST", "");
+  #else
+    wm.resetSettings(); // Para teste, remover no final
+    WiFi.begin();
+  #endif
+
+  lcd.setCursor(0, 1);
+  int contador = 1;
+  int tentativas = 0;
+  while(WiFi.status() != WL_CONNECTED && tentativas < 30){
+    String texto_conexao = "Conectando";
+    delay(500);
+    lcd.setCursor(0, 1);
+    switch(contador){
+      case 3:
+        texto_conexao = texto_conexao + ".";
+      case 2:
+        texto_conexao = texto_conexao + ".";
+      case 1:
+        texto_conexao = texto_conexao + ".";
+    }
+    Serial.print(".");
+    lcd.print(texto_conexao);
+    lcd.print("  "); //Apaga os pontos que sobraram, se sobraram
+    contador++;
+    if(contador > 3){
+      contador = 1;
+    }
+    tentativas++;
+  }
+
+  if(WiFi.status() != WL_CONNECTED){ //se não conseguiu conectar
+    wm.setAPCallback(avisaPortal);
+    wm.setConfigPortalTimeout(180);
+    wm.startConfigPortal("TravaRFID", "roboticaiot");
+  }
+
+  lcd.clear();
+  if(WiFi.status() == WL_CONNECTED){
+    lcd.print("WiFi Conectada");
+    lcd.setCursor(0, 1);
+    lcd.print("Sistema OK.");
+  }
+  else{
+    lcd.print("Sem WiFi");
+  }
+}
+
+//Informa na tela que o portal de conexão WiFi foi aberto
+void avisaPortal(WiFiManager *wm){
+  lcd.clear();
+  lcd.print("Configure WiFi");
+  lcd.setCursor(0, 1);
+  lcd.print("Rede: TravaRFID");
+}
+
+//Busca na planilha e atualiza a lista de chaves UID autorizadas
 void atualizarLista(){
   WiFiClientSecure cliente;
   cliente.setInsecure();
@@ -144,9 +189,8 @@ void atualizarLista(){
   http.end();
 }
 
-
+//Organiza tráfego de informações com a planilha e registra nova tentativa
 void registrarAcesso(String uid, String resultado){
-  //Organiza tráfego de informações com a planilha
   WiFiClientSecure cliente;
   cliente.setInsecure();
   HTTPClient http;
@@ -160,15 +204,17 @@ void registrarAcesso(String uid, String resultado){
   http.end();
 }
 
+//Pega o timestamp atual
 void criaFichaHora(){
   if(getLocalTime(&agora)){
-    Serial.println(&agora, "%d,%m,%Y %H:%M:%S");
+    Serial.println(&agora, "%d/%m/%Y %H:%M:%S");
   }
   else{
     Serial.println("Aguardando a hora...");
   }
 }
 
+//Faz a leitura do cartão/tag através do RFID
 String lerUID(){
   String uid = "";
   for(byte i = 0; i < rfid.uid.size; i++){
@@ -184,6 +230,7 @@ String lerUID(){
   return uid;
 }
 
+//Busca na lista e retorna (se existe) o index
 bool estaAutorizado(String uid){
   String lista = "," + listaAutorizados + ",";
   return lista.indexOf("," + uid + ",") >= 0;
