@@ -4,10 +4,13 @@
 #include <Wire.h> // comunicação I2C
 #include <LiquidCrystal_I2C.h> //comandos do LCD
 
+#include <WiFi.h> // conexão WiFi
+#include <time.h> // biblioteca de data e hora
+
 #define PINO_SS 5 //SDA do leitor
 #define PINO_RST 27
 #define PINO_LED 2 //Led fazendo papel bobo da trava por hora
-#define PINO_BUZZER 25
+#define PINO_BUZZER 32
 
 MFRC522 rfid(PINO_SS, PINO_RST);
 
@@ -17,31 +20,78 @@ const int TOTAL = sizeof(autorizados) / sizeof(autorizados[0]);
 
 LiquidCrystal_I2C lcd(0x27, 16, 2);
 
+//login e senha da WiFi
+const char* SSID = "Velxio-GUEST";
+const char* SENHA = "";
+
+//Estrutura para salvar a data e hora
+struct tm agora;
+
 /* --- funções automáticas da ESP32 --- */
 
 void setup() {
   Serial.begin(115200);
 
+  //tela
   Wire.begin(21, 22); // SDA e SCL (tela)
   lcd.init();
   lcd.backlight();
 
   lcd.setCursor(0, 0);
   lcd.print("Trava RFID");
-  lcd.setCursor(0, 1);
-  lcd.print("Aproxime a tag");
 
+  //pino teste da ESP32
   pinMode(PINO_LED, OUTPUT);
   pinMode(PINO_BUZZER, OUTPUT);
   
+  //RFID
   SPI.begin(18, 19, 23, PINO_SS); //SCK, MISO, MOSI, SS
   rfid.PCD_Init(); //Inicializa o leitor
   delay(2000);
 
   Serial.println("Aproxime o cartao...");
+
+  //WiFi
+  WiFi.begin(SSID, SENHA);
+  Serial.print("Conectando.");
+  int counter = 1;
+  while(WiFi.status() != WL_CONNECTED){
+    String texto_conexao = "Conectando";
+    delay(500);
+    lcd.setCursor(0, 1);
+    switch(counter){
+      case 3:
+        texto_conexao = texto_conexao + ".";
+      case 2:
+        texto_conexao = texto_conexao + ".";
+      case 1:
+        texto_conexao = texto_conexao + ".";
+    }
+    Serial.print(".");
+    lcd.print(texto_conexao);
+    lcd.print("  "); //Apaga os pontos que sobraram, se sobraram
+    counter++;
+    if(counter > 3){
+      counter = 1;
+    }
+  }
+  lcd.clear();
+  lcd.setCursor(0, 0);
+  lcd.print("WiFi Conectada");
+  lcd.setCursor(0, 1);
+  lcd.print("Sistema OK.");
+
+  delay(3000);
+  informaStandbyLCD();
+
+  //Data e Hora
+  configTzTime("<-03>3", "a.st1.ntp.br", "pool.ntp.org"); //Fuso, Server1, ServerBackup
+  
 }
 
 void loop() {
+  criaFichaHora();
+
   // sem cartão novo, ou leitura falhou: volta ao começo
   if(!rfid.PICC_IsNewCardPresent() || !rfid.PICC_ReadCardSerial()) return;
 
@@ -67,6 +117,16 @@ void loop() {
 }
 
 /* --- Funções programadas --- */
+
+void criaFichaHora(){
+  if(getLocalTime(&agora)){
+    Serial.println(&agora, "%d,%m,%Y %H:%M:%S");
+  }
+  else{
+    Serial.println("Aguardando a hora...");
+  }
+  delay(1000);
+}
 
 String lerUID(){
   String uid = "";
