@@ -37,6 +37,9 @@ const char* SENHA = "";
 const char* URL = "https://script.google.com/macros/s/AKfycbw0NckthXj2L0GAjWw4fUfywqj-qwOCLimufbTGwMQFs5kBiN3o26zfR4edRGkyLUvK/exec";
 const String TOKEN = "PosUFSM";
 
+unsigned long ultimoEnvio = 0;
+unsigned long ultimaLista = 0;
+
 /* -------------- funções automáticas da ESP32 -------------- */
 
 void setup() {
@@ -59,8 +62,6 @@ void setup() {
   rfid.PCD_Init(); //Inicializa o leitor
   delay(2000);
 
-  Serial.println("Aproxime o cartao...");
-
   //Trabalha com a memória
   carregarLista();
 
@@ -77,6 +78,7 @@ void setup() {
 }
 
 void loop() {
+  manutencao(); //busca atualizar as pendências ou a lista de autorizações
   // sem cartão novo, ou leitura falhou: volta ao começo
   if(!rfid.PICC_IsNewCardPresent() || !rfid.PICC_ReadCardSerial()) {
     return;
@@ -92,14 +94,14 @@ void loop() {
     digitalWrite(PINO_LED, HIGH);
     delay(3000);
     digitalWrite(PINO_LED, LOW);
-    registrarAcesso(uid, "liberado", horario);
+    enviarOuGuardar(uid, "liberado", horario);
   }
   else{
     informaFracassoAudio();
     informaFracassoLCD();
     Serial.println("Acesso negado.");
     delay(2000);
-    registrarAcesso(uid, "negado", horario);
+    enviarOuGuardar(uid, "negado", horario);
   }
   informaStandbyLCD();
   rfid.PICC_HaltA(); //encerra a comunicação com o cartão atual
@@ -199,7 +201,6 @@ void atualizarLista(){
         salvarLista();
          Serial.println("Lista de autorizações atualizada.");
       }
-      Serial.println("Lista de autorizações permanece. Carregada.");
     }
   }
   else{
@@ -208,8 +209,29 @@ void atualizarLista(){
   http.end();
 }
 
-//Organiza tráfego de informações com a planilha e registra nova tentativa
-void registrarAcesso(String uid, String resultado, String horario){
+//Decide entre guardar na memória um acesso (sem rede) ou enviar para a planilha
+void enviarOuGuardar(String uid, String resultado, String horario){
+  if(registrarAcesso(uid, resultado, horario)){ // se conseguiu registrar, não precisa memorizar
+    return;
+  }
+  memoria.begin("trava", false);
+  String fila = memoria.getString("fila", "");
+  fila = fila + horario + ";" + uid + ";" + resultado + "\n";
+  if(fila.length() < 3500){
+    memoria.putString("fila", fila);
+    Serial.println("Guardado na fila:\n" + fila);
+  }
+  else{
+    Serial.println("Fila cheia!");
+  }
+  memoria.end();
+}
+
+//Organiza tráfego de informações com a planilha e registra nova leitura de tag
+bool registrarAcesso(String uid, String resultado, String horario){
+  if(WiFi.status() != WL_CONNECTED){
+    return false;
+  }
   WiFiClientSecure cliente;
   cliente.setInsecure();
   HTTPClient http;
@@ -222,6 +244,7 @@ void registrarAcesso(String uid, String resultado, String horario){
   int codigo = http.POST(json);
   Serial.println("Resposta: " + String(codigo));
   http.end();
+  return codigo == 302; //retorna true se deu certo (código 302 do http)
 }
 
 //Pega o timestamp atual
@@ -234,6 +257,48 @@ String obterHorario(){
   strftime(texto, sizeof(texto), "%Y-%m-%d %H:%M:%S", &t);
   return String(texto);
   //TODO escrever no println também
+}
+
+void enviarPendente(){
+  memoria.begin("trava", false);
+  String fila = memoria.getString("fila", "");
+  memoria.end();
+
+  int fim = fila.indexOf('\n'); //fim da primeira linha
+  if(fim < 0){ //fila vazia
+    return;
+  }
+  String linha = fila.substring(0, fim);
+  int p1 = linha.indexOf(';');
+  int p2 = linha.indexOf(';', p1 + 1);
+
+  String horario = linha.substring(0, p1);
+  String uid = linha.substring(p1 + 1, p2);
+  String resultado = linha.substring(p2 + 1);
+
+  if(registrarAcesso(uid, resultado, horario)){
+    memoria.begin("trava", false);
+    memoria.putString("fila", fila.substring(fim + 1));
+    memoria.end();
+    Serial.println("Pendente enviado.");
+  }
+}
+
+void manutencao(){
+  if(millis() - ultimoEnvio >= 10000){ //10 segundos
+    ultimoEnvio = millis();
+    if(WiFi.status() == WL_CONNECTED){
+      enviarPendente();
+    }
+    else{
+      WiFi.reconnect();
+    }
+    if(millis() - ultimaLista >= 600000) //10 minutos
+      ultimaLista = millis();
+      if(WiFi.status() == WL_CONNECTED){
+        atualizarLista();
+      }
+  }
 }
 
 //Faz a leitura do cartão/tag através do RFID
