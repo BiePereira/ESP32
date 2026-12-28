@@ -17,8 +17,8 @@
 MFRC522 rfid(PINO_SS, PINO_RST);
 
 //lista provisória de testes para autorizados
-String autorizados[] ={"C1 92 3D 5B", "64 08 E3 7A", "D6 D2 94 04"};
-const int TOTAL = sizeof(autorizados) / sizeof(autorizados[0]);
+String listaAutorizados = "";
+//const int TOTAL = sizeof(autorizados) / sizeof(autorizados[0]);
 
 LiquidCrystal_I2C lcd(0x27, 16, 2);
 
@@ -86,6 +86,7 @@ void setup() {
   lcd.print("Sistema OK.");
 
   delay(3000);
+  atualizarLista();
   informaStandbyLCD();
 
   //Data e Hora
@@ -94,7 +95,6 @@ void setup() {
 }
 
 void loop() {
-
   // sem cartão novo, ou leitura falhou: volta ao começo
   if(!rfid.PICC_IsNewCardPresent() || !rfid.PICC_ReadCardSerial()) return;
 
@@ -122,6 +122,28 @@ void loop() {
 }
 
 /* --- Funções programadas --- */
+
+void atualizarLista(){
+  WiFiClientSecure cliente;
+  cliente.setInsecure();
+  HTTPClient http;
+  http.begin(cliente, String(URL) + "?token=" + TOKEN);
+  http.setFollowRedirects(HTTPC_STRICT_FOLLOW_REDIRECTS);
+
+  int codigo = http.GET();
+  if(codigo == 200){
+    String resposta = http.getString();
+    if(resposta != "negado" && !resposta.startsWith("<")){
+      listaAutorizados = resposta;
+      Serial.println("Lista de autorizações atualizada.");
+    }
+  }
+  else{
+    Serial.println("Falha na lista: " + String(codigo));
+  }
+  http.end();
+}
+
 
 void registrarAcesso(String uid, String resultado){
   //Organiza tráfego de informações com a planilha
@@ -163,12 +185,8 @@ String lerUID(){
 }
 
 bool estaAutorizado(String uid){
-  for(int i = 0; i < TOTAL; i++){
-    if(uid == autorizados[i]){
-      return true;
-    }
-  }
-  return false;
+  String lista = "," + listaAutorizados + ",";
+  return lista.indexOf("," + uid + ",") >= 0;
 }
 
 void informaSucessoLCD(){
